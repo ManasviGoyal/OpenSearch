@@ -505,7 +505,7 @@ public class SwitchableIndexInputWrapperWholeFileTests extends TieredStorageBase
         AtomicLong clock = new AtomicLong(1_000);
         RecordingExecutor exec = new RecordingExecutor();
         WarmFullFileManager manager = manager(exec, clock);
-        manager.onPromotionRuleChanged(3, TimeValue.timeValueSeconds(5), TimeValue.timeValueMinutes(10));
+        manager.setPromotionRule(3, TimeValue.timeValueSeconds(5), TimeValue.timeValueMinutes(10));
         SwitchableIndexInputWrapper handle = new PromotableSwitchableIndexInputWrapper("h", in, st, manager);
         List<IndexInput> cut = new ArrayList<>();
 

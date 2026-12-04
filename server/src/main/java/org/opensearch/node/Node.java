@@ -1012,7 +1012,11 @@ public class Node implements Closeable {
                     warmFullFileSettings.addMaxConcurrentDownloadsListener(warmFullFileManager::onMaxConcurrentDownloadsChanged);
                     warmFullFileSettings.addBudgetFractionListener(warmFullFileManager::onBudgetFractionChanged);
                     warmFullFileSettings.addEvictionBackoffListener(warmFullFileManager::onEvictionBackoffChanged);
-                    warmFullFileSettings.addPromotionRuleListener(warmFullFileManager::onPromotionRuleChanged);
+                    warmFullFileManager.setPromotionRule(
+                        WarmFullFileSettings.promotionUses(),
+                        WarmFullFileSettings.PROMOTION_USE_INTERVAL,
+                        WarmFullFileSettings.PROMOTION_USE_WINDOW
+                    );
                 }
             } else {
                 tieredStoragePrefetchSettings = null;

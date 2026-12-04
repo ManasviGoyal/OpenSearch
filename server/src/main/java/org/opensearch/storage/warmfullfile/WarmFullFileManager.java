@@ -27,7 +27,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.CancellableThreads;
 import org.opensearch.common.util.concurrent.ThreadContext;
-import org.opensearch.index.store.FsDirectoryFactory;
+import org.opensearch.index.store.FsDirectoryUtils;
 import org.opensearch.index.store.remote.file.AbstractBlockIndexInput;
 import org.opensearch.index.store.remote.filecache.CachedFullFileIndexInput;
 import org.opensearch.index.store.remote.filecache.CachedIndexInput;
@@ -171,8 +171,8 @@ public class WarmFullFileManager {
     private final CounterMetric evictedForBudget = new CounterMetric();
     // The wait after the first eviction of a whole file before it can be promoted again; see EVICTION_BACKOFF.
     private volatile long evictionBackoffMillis = WarmFullFileSettings.EVICTION_BACKOFF.getDefault(Settings.EMPTY).millis();
-    // The rule for when a file used by queries is promoted; see WarmFullFileSettings.PROMOTION_USES. Until the settings
-    // say otherwise, the first use promotes.
+    // The rule for when a file used by queries is promoted; see setPromotionRule. Until it is set, the first use
+    // promotes.
     private volatile int promotionUses = 1;
     private volatile long promotionUseIntervalMillis = 0;
     private volatile long promotionUseWindowMillis = Long.MAX_VALUE;
@@ -418,7 +418,7 @@ public class WarmFullFileManager {
                 // A file the local directory serves with NIO is declined here, before a slot, the budget or a download.
                 // Known from the directory type alone for MMapDirectory, hybrid and NIOFSDirectory; any other type is
                 // settled after the download, when the mapping is opened.
-                if (Boolean.FALSE.equals(FsDirectoryFactory.isMemoryMapped(st.localDirectory(), st.fileName()))) {
+                if (Boolean.FALSE.equals(FsDirectoryUtils.isMemoryMapped(st.localDirectory(), st.fileName()))) {
                     declinePermanently(st, "the local directory serves it with NIO, not mmap");
                     return;
                 }
@@ -1002,10 +1002,11 @@ public class WarmFullFileManager {
     }
 
     /**
-     * Applies a new promotion rule from {@link WarmFullFileSettings#PROMOTION_USES} and its two companions. It applies
-     * to uses from now on; the uses a file has already counted are kept.
+     * Sets the rule for when a file used by queries is promoted: on its {@code uses}-th use, each at least
+     * {@code interval} after the one before and all within {@code window}. The node sets
+     * {@link WarmFullFileSettings#PROMOTION_USES} and its two companions.
      */
-    public void onPromotionRuleChanged(int uses, TimeValue interval, TimeValue window) {
+    public void setPromotionRule(int uses, TimeValue interval, TimeValue window) {
         promotionUses = Math.max(1, uses);
         promotionUseIntervalMillis = interval.millis();
         promotionUseWindowMillis = window.millis();
@@ -1244,7 +1245,7 @@ public class WarmFullFileManager {
      */
     private static IndexInput openOwnMapping(FSDirectory localDirectory, String fileName) throws IOException {
         final IOContext context = IOContext.DEFAULT.withHints(DataAccessHint.RANDOM);
-        if (Boolean.TRUE.equals(FsDirectoryFactory.isMemoryMapped(localDirectory, fileName)) == false) {
+        if (Boolean.TRUE.equals(FsDirectoryUtils.isMemoryMapped(localDirectory, fileName)) == false) {
             return localDirectory.openInput(fileName, context);
         }
         // Holds no lock and no state besides its settings, so it is not kept: the input does not need it once open.

@@ -24,13 +24,17 @@ import org.opensearch.secure_sm.AccessController;
 import org.opensearch.threadpool.ThreadPool;
 
 import java.io.BufferedOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -289,14 +293,20 @@ public class TransferManager {
         CancellableThreads cancellableThreads
     ) throws IOException {
         try (
-            OutputStream fileOutputStream = Files.newOutputStream(target);
-            OutputStream localFileOutputStream = new BufferedOutputStream(fileOutputStream)
+            FileChannel fileChannel = FileChannel.open(
+                target,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE
+            );
+            OutputStream localFileOutputStream = new BufferedOutputStream(Channels.newOutputStream(fileChannel))
         ) {
             for (BlobFetchRequest.BlobPart blobPart : request.blobParts()) {
                 if (cancellableThreads != null) {
                     cancellableThreads.checkForCancel();
                 }
-                if (request.getLocalBlockSize() > 0 && copyFromLocalBlock(fileCache, request, blobPart, localFileOutputStream)) {
+                if (request.getLocalBlockSize() > 0
+                    && copyFromLocalBlock(fileCache, request, blobPart, localFileOutputStream, fileChannel)) {
                     continue;
                 }
                 try (
@@ -314,10 +324,11 @@ public class TransferManager {
     }
 
     /**
-     * Copies the part from the block the file cache holds for the same range, if there is one. The block file is read
-     * whole under a reference on its entry, so the entry cannot be evicted meanwhile, and written only when its length
-     * is the part's. A part that is not exactly one block, a missing block, a block still downloading, or a block that
-     * cannot be read leaves the part to the remote read.
+     * Copies the part from the block the file cache holds for the same range, if there is one. The block file is
+     * transferred from its channel to the target's, with no copy of it on the heap, under a reference on its entry, so
+     * the entry cannot be evicted meanwhile, and only when its length is the part's. A part that is not exactly one
+     * block, a missing block, a block still downloading, or a block that cannot be read leaves the part to the remote
+     * read; what a failed transfer wrote of it is cut off the target again.
      *
      * @return true if the part was written from the local block
      */
@@ -325,7 +336,8 @@ public class TransferManager {
         FileCache fileCache,
         BlobFetchRequest request,
         BlobFetchRequest.BlobPart part,
-        OutputStream out
+        OutputStream out,
+        FileChannel outChannel
     ) throws IOException {
         final long blockSize = request.getLocalBlockSize();
         if (part.getPosition() % blockSize != 0 || part.getLength() > blockSize) {
@@ -345,18 +357,31 @@ public class TransferManager {
             if (entry instanceof DelayedCreationCachedIndexInput delayed && delayed.result.isDone() == false) {
                 return false; // still downloading: its file is not complete yet
             }
-            final byte[] bytes;
-            try {
-                bytes = Files.readAllBytes(blockPath);
+            // The stream buffers: what earlier parts left in it reaches the file before the channel is written to.
+            out.flush();
+            final long start = outChannel.position();
+            final long length = part.getLength();
+            try (FileChannel block = FileChannel.open(blockPath, StandardOpenOption.READ)) {
+                if (block.size() != length) {
+                    return false;
+                }
+                long copied = 0;
+                while (copied < length) {
+                    final long transferred = block.transferTo(copied, length - copied, outChannel);
+                    if (transferred <= 0) {
+                        throw new EOFException("local block ended after " + copied + " of " + length + " bytes");
+                    }
+                    copied += transferred;
+                }
             } catch (IOException e) {
+                if (outChannel.isOpen() == false) {
+                    throw e; // the target was closed under the transfer, as an interrupt does: the download has failed
+                }
                 logger.debug("local block {} could not be read; its part is read from the remote store", blockPath, e);
+                outChannel.truncate(start); // also moves the position back to the start of the part
                 return false;
             }
-            if (bytes.length != part.getLength()) {
-                return false;
-            }
-            out.write(bytes);
-            request.onPartWritten(bytes.length, true);
+            request.onPartWritten(length, true);
             return true;
         } finally {
             fileCache.decRef(blockPath);
