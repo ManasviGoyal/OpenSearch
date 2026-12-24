@@ -191,6 +191,7 @@ import org.opensearch.search.query.QuerySearchResult;
 import org.opensearch.storage.prefetch.StoredFieldsPrefetch;
 import org.opensearch.storage.prefetch.TieredStoragePrefetchSettings;
 import org.opensearch.storage.slowlogs.TieredStorageSearchSlowLog;
+import org.opensearch.storage.warmfullfile.WarmQueryPhaseListener;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.ParentTaskAssigningClient;
@@ -1216,6 +1217,9 @@ public class IndicesService extends AbstractLifecycleComponent
         if (FeatureFlags.isEnabled(FeatureFlags.WRITABLE_WARM_INDEX_EXPERIMENTAL_FLAG)) {
             indexModule.addSearchOperationListener(new TieredStorageSearchSlowLog(idxSettings));
             indexModule.addSearchOperationListener(new StoredFieldsPrefetch(tieredStoragePrefetchSettingsSupplier));
+            if (idxSettings.isWarmIndex()) {
+                indexModule.addSearchOperationListener(new WarmQueryPhaseListener(threadPool.getThreadContext()));
+            }
         }
         for (IndexEventListener listener : builtInListeners) {
             indexModule.addIndexEventListener(listener);
